@@ -8,7 +8,7 @@ import (
 
 func TestTaskXMLEscapesAndRestartsOnFailure(t *testing.T) {
 	xml := TaskXML(`C:\Tally & Co\tally-agent.exe`)
-	for _, want := range []string{`<Command>C:\Tally &amp; Co\tally-agent.exe</Command>`, `<Arguments>run</Arguments>`, `<RestartOnFailure>`, `<LogonTrigger>`} {
+	for _, want := range []string{`<Command>C:\Tally &amp; Co\tally-agent.exe</Command>`, `<Arguments>run</Arguments>`, `<RestartOnFailure>`, `<BootTrigger>`, `<UserId>S-1-5-18</UserId>`} {
 		if !strings.Contains(xml, want) {
 			t.Errorf("missing %s", want)
 		}

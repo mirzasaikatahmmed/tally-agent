@@ -38,8 +38,8 @@ const usage = `Usage: tally-agent <command>
   check [--from 2026-12-01] [--tally 127.0.0.1:9000]
                                    read one month of Tally and report; sends nothing
   update                           look for a newer version now and install it
-  install                          start the agent automatically when this Windows user signs in
-  uninstall                        remove that automatic start
+  install                          start the agent automatically when Windows starts, and now (run as Administrator)
+  uninstall                        stop it and remove that automatic start
   version                          print the version
 
 Settings are read from agent.json next to the program (see agent.example.json).`
@@ -68,7 +68,7 @@ func run(args []string) int {
 		fmt.Println(usage)
 		return 0
 	case "install":
-		return report(wintask.Install(exe), "Installed. The agent starts when you sign in to Windows and restarts if it stops.")
+		return report(wintask.Install(exe), "Installed. The agent is running now, starts whenever Windows starts, and restarts if it stops.")
 	case "uninstall":
 		return report(wintask.Uninstall(), "Removed.")
 	case "run", "check", "update":

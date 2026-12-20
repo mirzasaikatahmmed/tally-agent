@@ -1,4 +1,4 @@
-// Package wintask installs the agent as a Windows scheduled task that starts at sign-in and restarts if the agent stops.
+// Package wintask installs the agent as a Windows scheduled task that starts at boot as SYSTEM (no one has to sign in) and restarts if the agent stops.
 package wintask
 
 import (
@@ -21,8 +21,8 @@ func TaskXML(exePath string) string {
 	return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo><Description>ERP: reads Tally when someone presses Sync.</Description></RegistrationInfo>
-  <Triggers><LogonTrigger><Enabled>true</Enabled></LogonTrigger></Triggers>
-  <Principals><Principal id="Author"><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
+  <Triggers><BootTrigger><Enabled>true</Enabled><Delay>PT30S</Delay></BootTrigger></Triggers>
+  <Principals><Principal id="Author"><UserId>S-1-5-18</UserId><LogonType>ServiceAccount</LogonType><RunLevel>HighestAvailable</RunLevel></Principal></Principals>
   <Settings>
     <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
     <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
@@ -73,7 +73,7 @@ func requireWindows() error {
 	return nil
 }
 
-// Install creates (or replaces) the scheduled task that runs exePath at sign-in.
+// Install creates (or replaces) the scheduled task that runs exePath at boot, and starts it now. It needs an administrator.
 func Install(exePath string) error {
 	if err := requireWindows(); err != nil {
 		return err
@@ -90,21 +90,29 @@ func Install(exePath string) error {
 	if err := file.Close(); err != nil {
 		return err
 	}
-	return run("schtasks", "/Create", "/TN", TaskName, "/XML", file.Name(), "/F")
+	if err := run("schtasks", "/Create", "/TN", TaskName, "/XML", file.Name(), "/F"); err != nil {
+		return err
+	}
+	return run("schtasks", "/Run", "/TN", TaskName)
 }
 
-// Uninstall removes the scheduled task.
+// Uninstall stops and removes the scheduled task.
 func Uninstall() error {
 	if err := requireWindows(); err != nil {
 		return err
 	}
+	_ = run("schtasks", "/End", "/TN", TaskName)
 	return run("schtasks", "/Delete", "/TN", TaskName, "/F")
 }
 
 func run(name string, args ...string) error {
 	out, err := exec.Command(name, args...).CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("%s failed: %w: %s", name, err, bytes.TrimSpace(out))
+		hint := ""
+		if bytes.Contains(bytes.ToLower(out), []byte("denied")) {
+			hint = " (open Command Prompt as Administrator and try again)"
+		}
+		return fmt.Errorf("%s failed: %w: %s%s", name, err, bytes.TrimSpace(out), hint)
 	}
 	return nil
 }

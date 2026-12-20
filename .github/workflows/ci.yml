@@ -24,3 +24,24 @@ jobs:
         run: go test ./...
       - name: Build for Windows
         run: GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -o /dev/null ./cmd/tally-agent
+
+  installer:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build the program
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          go build -trimpath -o dist/tally-agent-windows-amd64.exe ./cmd/tally-agent
+      - name: Install Inno Setup
+        run: choco install innosetup --no-progress -y
+      - name: Build the installer
+        run: '& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" installer\tally-agent.iss'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tally-agent-setup
+          path: dist/tally-agent-setup.exe
+          retention-days: 3

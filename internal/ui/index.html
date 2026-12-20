@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tally Agent</title>
+<style>
+  :root {
+    --ink: #1c2a26; --muted: #5d6e68; --line: #dbe3df; --paper: #f4f7f5; --card: #ffffff;
+    --green: #0d5c4b; --green-soft: #e1f1ec; --red: #b3261e; --red-soft: #fbe9e7; --amber: #8a5a00; --amber-soft: #fff3d6; --blue: #1b5fa8; --blue-soft: #e4effb;
+    font-family: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif; color: var(--ink);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--paper); font-size: 14px; line-height: 1.45; }
+  main { max-width: 900px; margin: 0 auto; padding: 20px 20px 48px; }
+  header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
+  h1 { font-size: 20px; margin: 0; letter-spacing: -0.01em; }
+  h1 small { font-weight: 400; color: var(--muted); font-size: 13px; margin-left: 8px; }
+  h2 { font-size: 15px; margin: 0 0 12px; }
+  .banner { display: flex; align-items: center; gap: 12px; padding: 14px 16px; border-radius: 10px; margin-bottom: 16px; border: 1px solid transparent; }
+  .banner strong { display: block; font-size: 15px; }
+  .banner .msg { opacity: .85; }
+  .banner.ok { background: var(--green-soft); color: var(--green); border-color: #bfe0d5; }
+  .banner.bad { background: var(--red-soft); color: var(--red); border-color: #f1c6c1; }
+  .banner.warn { background: var(--amber-soft); color: var(--amber); border-color: #f0dca8; }
+  .banner.busy { background: var(--blue-soft); color: var(--blue); border-color: #c3d9f1; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: currentColor; flex: none; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 16px; }
+  @media (max-width: 760px) { .grid { grid-template-columns: 1fr; } }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px; margin-bottom: 16px; }
+  .grid .card { margin-bottom: 0; }
+  .row { display: flex; justify-content: space-between; gap: 12px; padding: 7px 0; border-bottom: 1px solid #edf1ef; }
+  .row:last-of-type { border-bottom: 0; }
+  .row b { font-weight: 600; }
+  .muted { color: var(--muted); }
+  .good { color: var(--green); } .badtext { color: var(--red); }
+  label { display: block; font-weight: 600; margin: 12px 0 4px; }
+  label small { font-weight: 400; color: var(--muted); }
+  input[type=text], input[type=password], input[type=number] { width: 100%; padding: 8px 10px; border: 1px solid #c3cfca; border-radius: 7px; font: inherit; background: #fff; }
+  input:focus-visible, button:focus-visible { outline: 2px solid var(--green); outline-offset: 1px; }
+  .inline { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .inline input[type=text] { flex: 1; min-width: 120px; }
+  button { font: inherit; padding: 8px 14px; border-radius: 7px; border: 1px solid #b7c5bf; background: #fff; color: var(--ink); cursor: pointer; }
+  button:hover:not(:disabled) { background: #f0f5f3; }
+  button.primary { background: var(--green); border-color: var(--green); color: #fff; }
+  button.primary:hover:not(:disabled) { background: #0a4a3c; }
+  button:disabled { opacity: .5; cursor: default; }
+  .check { display: flex; align-items: center; gap: 8px; margin-top: 12px; font-weight: 400; }
+  .bar { height: 8px; background: #e7eeea; border-radius: 4px; overflow: hidden; margin: 8px 0; }
+  .bar i { display: block; height: 100%; background: var(--green); transition: width .4s; }
+  .note { margin-top: 10px; padding: 9px 11px; border-radius: 7px; background: var(--paper); white-space: pre-wrap; font-size: 13px; }
+  .note.bad { background: var(--red-soft); color: var(--red); }
+  .note.ok { background: var(--green-soft); color: var(--green); }
+  pre.log { margin: 0; height: 240px; overflow: auto; background: #14201c; color: #d3e4dd; padding: 10px 12px; border-radius: 7px; font: 12px/1.5 Consolas, "Cascadia Mono", monospace; white-space: pre-wrap; word-break: break-all; }
+  .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+  #cover { position: fixed; inset: 0; background: rgba(244,247,245,.96); display: none; align-items: center; justify-content: center; text-align: center; padding: 24px; }
+  #cover.on { display: flex; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Tally Agent <small id="version"></small></h1>
+    <button id="restart" title="Stops the agent; Windows starts it again in about a minute">Restart agent</button>
+  </header>
+
+  <div id="banner" class="banner warn"><span class="dot"></span><div><strong id="bannerTitle">Starting…</strong><span id="bannerText" class="msg"></span></div></div>
+
+  <div class="grid">
+    <section class="card" aria-labelledby="h-conn">
+      <h2 id="h-conn">Connections</h2>
+      <div class="row"><b>ERP</b><span id="erp">…</span></div>
+      <div class="row"><b>Tally</b><span id="tally" class="muted">not tested</span></div>
+      <label for="taddr">Tally address <small>(this computer is usually 127.0.0.1:9000)</small></label>
+      <div class="inline"><input id="taddr" type="text" placeholder="127.0.0.1:9000" autocomplete="off"><button id="ttest">Test Tally</button></div>
+      <label for="tfrom">Also read one month of vouchers <small>(optional, a date inside the month, yyyy-mm-dd)</small></label>
+      <input id="tfrom" type="text" placeholder="2026-12-01" autocomplete="off">
+      <div id="tresult"></div>
+    </section>
+
+    <section class="card" aria-labelledby="h-sync">
+      <h2 id="h-sync">Sync</h2>
+      <div id="sync"></div>
+      <p class="muted" style="margin-bottom:0">Sync is started in the ERP, on Settings → Branches.</p>
+    </section>
+  </div>
+
+  <section class="card" aria-labelledby="h-set">
+    <h2 id="h-set">Settings</h2>
+    <label for="erpUrl">ERP address <small>(for example https://api.example.com)</small></label>
+    <input id="erpUrl" type="text" autocomplete="off">
+    <label for="token">Agent secret <small id="tokenHint"></small></label>
+    <input id="token" type="password" autocomplete="new-password">
+    <label for="booksFrom">First day of the books <small>(yyyy-mm-dd; used when the ERP asks for everything)</small></label>
+    <input id="booksFrom" type="text" placeholder="2024-03-01" autocomplete="off">
+    <label for="poll">Ask the ERP every <small>(seconds, at least 2)</small></label>
+    <input id="poll" type="number" min="2" max="600">
+    <div class="actions"><button id="save" class="primary">Save settings</button></div>
+    <div id="saved"></div>
+  </section>
+
+  <section class="card" aria-labelledby="h-upd">
+    <h2 id="h-upd">Updates</h2>
+    <div class="row"><b>Installed version</b><span id="cur">…</span></div>
+    <div class="row"><b>Newest version</b><span id="latest" class="muted">not checked yet</span></div>
+    <label class="check"><input id="auto" type="checkbox"> Install new versions automatically (checked every 6 hours)</label>
+    <div class="actions"><button id="ucheck">Check for updates</button><button id="uapply" class="primary" disabled>Update now</button></div>
+    <div id="uresult"></div>
+  </section>
+
+  <section class="card" aria-labelledby="h-log">
+    <h2 id="h-log">Log</h2>
+    <pre id="log" class="log" tabindex="0"></pre>
+    <div class="actions"><button id="copylog">Copy log</button></div>
+  </section>
+</main>
+<div id="cover"><div><h2 id="covertitle">Restarting…</h2><p class="muted">Windows starts the agent again in about a minute. This window reloads by itself.</p></div></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const call = async (path, method = 'GET', body) => {
+  const res = await fetch(path, { method, headers: { 'X-Tally-Agent': '1', 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 401) { document.body.textContent = 'This window lost its key. Close it and open Tally Agent from the Desktop or Start menu.'; throw new Error('unauthorised'); }
+  return { status: res.status, ok: res.ok, data };
+};
+const ago = (iso) => { if (!iso) return ''; const s = Math.max(0, Math.round((Date.now() - new Date(iso)) / 1000)); return s < 60 ? s + ' s ago' : s < 3600 ? Math.round(s / 60) + ' min ago' : s < 86400 ? Math.round(s / 3600) + ' h ago' : Math.round(s / 86400) + ' days ago'; };
+const note = (el, text, kind) => { el.textContent = ''; if (!text) return; const d = document.createElement('div'); d.className = 'note ' + (kind || ''); d.textContent = text; el.appendChild(d); };
+let formLoaded = false, latestNewer = false, busyTally = false;
+
+function banner(kind, title, text) {
+  $('banner').className = 'banner ' + kind;
+  $('bannerTitle').textContent = title; $('bannerText').textContent = text || '';
+}
+
+function render(s) {
+  $('version').textContent = s.version; $('cur').textContent = s.version;
+  const st = s.settings;
+  if (!formLoaded) {
+    $('erpUrl').value = st.erpUrl; $('booksFrom').value = st.booksFrom; $('poll').value = st.pollSeconds; $('auto').checked = st.autoUpdate;
+    formLoaded = true;
+  }
+  $('tokenHint').textContent = st.tokenSet ? '(saved — leave empty to keep it)' : '(paste the secret made in the ERP)';
+  if (!s.configured) banner('warn', 'Not set up yet', 'Enter the ERP address and the agent secret under Settings.');
+  else if (s.sync.running) banner('busy', 'Syncing', s.sync.phase || '');
+  else if (s.erp.known && !s.erp.ok) banner('bad', 'Cannot work with the ERP', s.erp.error);
+  else if (s.erp.ok) banner('ok', 'Connected to the ERP', 'Waiting for a Sync request. Last contact ' + ago(s.erp.at) + '.');
+  else banner('warn', 'Connecting…', '');
+  $('erp').textContent = !s.configured ? 'not set up' : s.erp.ok ? 'connected, ' + ago(s.erp.at) : s.erp.known ? 'problem' : '…';
+  $('erp').className = s.erp.ok ? 'good' : s.erp.known ? 'badtext' : 'muted';
+  if (!$('taddr').value && document.activeElement !== $('taddr') && s.tallyAddress) $('taddr').value = s.tallyAddress;
+  renderSync(s);
+  const u = s.update;
+  if (u.latest) { $('latest').textContent = u.latest + (u.newer ? ' (newer)' : ' (up to date)'); $('latest').className = u.newer ? 'good' : 'muted'; }
+  latestNewer = !!u.newer; $('uapply').disabled = !latestNewer || s.sync.running;
+}
+
+function renderSync(s) {
+  const box = $('sync'); box.textContent = '';
+  const line = (t, cls) => { const p = document.createElement('div'); p.className = 'row'; p.innerHTML = ''; const a = document.createElement('b'); a.textContent = t[0]; const b = document.createElement('span'); b.textContent = t[1]; if (cls) b.className = cls; p.append(a, b); box.appendChild(p); };
+  if (s.sync.running) {
+    const pct = s.sync.total ? Math.round(100 * s.sync.done / s.sync.total) : 0;
+    const bar = document.createElement('div'); bar.className = 'bar'; const i = document.createElement('i'); i.style.width = pct + '%'; bar.appendChild(i); box.appendChild(bar);
+    line(['Now', s.sync.phase || '…']); line(['Months', s.sync.done + ' of ' + (s.sync.total || '?')]); line(['Vouchers read / new', s.sync.read + ' / ' + s.sync.added]);
+  } else if (s.last) {
+    line(['Last Sync', ago(s.last.at)], s.last.ok ? 'good' : 'badtext');
+    note(box, s.last.message, s.last.ok ? 'ok' : 'bad');
+  } else line(['Last Sync', 'none since the agent started'], 'muted');
+}
+
+async function refresh() { try { const r = await call('/api/status'); if (r.ok) render(r.data); } catch (e) { /* the agent may be restarting */ } }
+async function refreshLog() { try { const r = await call('/api/log'); const el = $('log'); const stick = el.scrollTop + el.clientHeight >= el.scrollHeight - 30; el.textContent = (r.data.lines || []).join('\n'); if (stick) el.scrollTop = el.scrollHeight; } catch (e) { /* ignore */ } }
+
+$('save').onclick = async () => {
+  const body = { erpUrl: $('erpUrl').value.trim(), booksFrom: $('booksFrom').value.trim(), pollSeconds: Number($('poll').value) || 5 };
+  if ($('token').value.trim()) body.agentToken = $('token').value.trim();
+  const r = await call('/api/settings', 'PUT', body);
+  if (r.ok) { $('token').value = ''; note($('saved'), 'Saved. The agent uses the new settings now.', 'ok'); refresh(); } else note($('saved'), r.data.error || 'Could not save.', 'bad');
+};
+$('auto').onchange = async () => { const r = await call('/api/settings', 'PUT', { autoUpdate: $('auto').checked }); if (!r.ok) note($('uresult'), r.data.error, 'bad'); };
+
+$('ttest').onclick = async () => {
+  if (busyTally) return; busyTally = true; $('ttest').disabled = true; note($('tresult'), 'Asking Tally… this can take a while for a month of vouchers.');
+  try {
+    const r = await call('/api/tally/test', 'POST', { address: $('taddr').value.trim(), from: $('tfrom').value.trim() });
+    if (r.data.ok) { $('tally').textContent = 'answers at ' + r.data.address; $('tally').className = 'good'; note($('tresult'), r.data.lines.join('\n'), 'ok'); }
+    else { $('tally').textContent = 'no answer'; $('tally').className = 'badtext'; note($('tresult'), r.data.error, 'bad'); }
+  } finally { busyTally = false; $('ttest').disabled = false; }
+};
+
+$('ucheck').onclick = async () => {
+  note($('uresult'), 'Looking…'); const r = await call('/api/update/check', 'POST');
+  if (!r.data.ok) return note($('uresult'), r.data.error, 'bad');
+  note($('uresult'), r.data.newer ? 'Version ' + r.data.latest + ' is available.\n\n' + (r.data.notes || '') : 'You have the newest version.', r.data.newer ? '' : 'ok'); refresh();
+};
+$('uapply').onclick = async () => {
+  if (!confirm('Install the new version now? The agent restarts and is back in about a minute.')) return;
+  note($('uresult'), 'Downloading and checking the new version…'); const r = await call('/api/update/apply', 'POST');
+  if (!r.data.ok || r.status !== 200) return note($('uresult'), r.data.error || 'Could not update.', 'bad');
+  if (!r.data.installed) return note($('uresult'), 'You already have the newest version.', 'ok');
+  waitForRestart('Updated to ' + r.data.installed);
+};
+$('restart').onclick = async () => {
+  if (!confirm('Restart the agent? It is back in about a minute.')) return;
+  let r = await call('/api/restart', 'POST', {});
+  if (r.status === 409) { if (!confirm(r.data.error + '\n\nRestart anyway?')) return; r = await call('/api/restart', 'POST', { force: true }); }
+  if (r.ok) waitForRestart('Restarting…');
+};
+$('copylog').onclick = async () => { try { await navigator.clipboard.writeText($('log').textContent); $('copylog').textContent = 'Copied'; setTimeout(() => $('copylog').textContent = 'Copy log', 1500); } catch (e) { $('log').focus(); } };
+
+function waitForRestart(title) {
+  $('covertitle').textContent = title; $('cover').classList.add('on');
+  let down = false;
+  const t = setInterval(async () => {
+    try { const r = await fetch('/healthz', { cache: 'no-store' }); if (r.ok && down) { clearInterval(t); location.reload(); } } catch (e) { down = true; }
+  }, 2000);
+}
+
+refresh(); refreshLog(); setInterval(refresh, 2000); setInterval(refreshLog, 3000);
+</script>
+</body>
+</html>

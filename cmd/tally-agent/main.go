@@ -1,23 +1,35 @@
-// Command tally-agent runs on the computer that can reach Tally. When someone presses Sync on a branch in the ERP, it reads
-// Tally (read only) and sends the vouchers to the ERP. It also updates itself from the newest GitHub release.
+// Command tally-agent runs on the computer that can reach Tally. When someone presses Sync on a branch in the ERP, it reads Tally
+// (read only) and sends the vouchers to the ERP. It has a window (the "gui" command) for settings, updates and status, and it updates
+// itself from the newest GitHub release.
 package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
 	"github.com/mirzasaikatahmmed/tally-agent/internal/config"
 	"github.com/mirzasaikatahmmed/tally-agent/internal/erp"
+	"github.com/mirzasaikatahmmed/tally-agent/internal/launcher"
+	"github.com/mirzasaikatahmmed/tally-agent/internal/status"
 	"github.com/mirzasaikatahmmed/tally-agent/internal/syncer"
 	"github.com/mirzasaikatahmmed/tally-agent/internal/tally"
+	"github.com/mirzasaikatahmmed/tally-agent/internal/ui"
 	"github.com/mirzasaikatahmmed/tally-agent/internal/updater"
 	"github.com/mirzasaikatahmmed/tally-agent/internal/wintask"
 )
@@ -27,14 +39,18 @@ var version = "dev"
 
 const (
 	updateEvery = 6 * time.Hour
-	// exitUpdated is the exit code after installing a new version. Task Scheduler restarts the agent on a non-zero exit.
-	exitUpdated = 3
+	// exitRestart is the exit code after an update or a restart from the window. Task Scheduler restarts the agent on a non-zero exit.
+	exitRestart = 3
 	maxLogBytes = 5 << 20
+	keyFile     = "ui.key"
 )
+
+var errUpdated = errors.New("restart after update")
 
 const usage = `Usage: tally-agent <command>
 
-  run                              wait for Sync requests (the default)
+  gui                              open the Tally Agent window (settings, updates, status, log)
+  run                              run the agent in this window (the default; the installed agent runs in the background)
   check [--from 2026-12-01] [--tally 127.0.0.1:9000]
                                    read one month of Tally and report; sends nothing
   update                           look for a newer version now and install it
@@ -42,7 +58,7 @@ const usage = `Usage: tally-agent <command>
   uninstall                        stop it and remove that automatic start
   version                          print the version
 
-Settings are read from agent.json next to the program (see agent.example.json).`
+Settings live in agent.json next to the program; the window edits them for you.`
 
 func main() {
 	os.Exit(run(os.Args[1:]))
@@ -60,6 +76,7 @@ func run(args []string) int {
 	if exe, err = filepath.EvalSymlinks(exe); err != nil {
 		return fail(err)
 	}
+	dir := filepath.Dir(exe)
 	switch command {
 	case "version", "--version", "-v":
 		fmt.Println(version)
@@ -71,17 +88,21 @@ func run(args []string) int {
 		return report(wintask.Install(exe), "Installed. The agent is running now, starts whenever Windows starts, and restarts if it stops.")
 	case "uninstall":
 		return report(wintask.Uninstall(), "Removed.")
+	case "gui":
+		return guiCommand(exe)
 	case "run", "check", "update":
 	default:
 		fmt.Fprintln(os.Stderr, usage)
 		return 2
 	}
 
-	cfg, err := config.Load(filepath.Join(filepath.Dir(exe), "agent.json"), os.Getenv)
+	path := filepath.Join(dir, "agent.json")
+	cfg, err := config.Load(path, os.Getenv)
 	if err != nil {
 		return fail(err)
 	}
-	logf, closeLog := logger(filepath.Dir(exe))
+	book := status.NewLogBook(400)
+	logf, closeLog := logger(dir, book)
 	defer closeLog()
 	updater.CleanupOld(exe)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -94,43 +115,68 @@ func run(args []string) int {
 	case "update":
 		return updateCommand(ctx, up)
 	}
-	return runCommand(ctx, cfg, logf, up)
+	return runCommand(ctx, config.NewStore(path, cfg, wintask.RestrictFile), dir, logf, book, up)
 }
 
-func runCommand(ctx context.Context, cfg config.Config, logf func(string, ...any), up *updater.Updater) int {
-	if err := cfg.RequireERP(); err != nil {
-		return fail(err)
+func runCommand(ctx context.Context, store *config.Store, dir string, logf func(string, ...any), book *status.LogBook, up *updater.Updater) int {
+	tracker := status.New(version)
+	loopCtx, stopLoop := context.WithCancel(ctx)
+	defer stopLoop()
+	var restarting atomic.Bool
+	restart := func() {
+		restarting.Store(true)
+		stopLoop()
 	}
+
+	var windows sync.WaitGroup
+	cfg := store.Get()
+	if key, err := ensureKey(dir); err != nil {
+		logf("The Tally Agent window is not available: %v", err)
+	} else {
+		windows.Add(1)
+		go func() {
+			defer windows.Done()
+			deps := ui.Deps{Store: store, Status: tracker, Log: book, Tally: tally.NewClient(cfg.Pause(), logf), Releases: up, Key: key, Port: cfg.UIPort, Restart: restart}
+			if err := ui.Serve(loopCtx, deps); err != nil {
+				logf("The Tally Agent window is not available: %v", err)
+			}
+		}()
+	}
+
 	var lastCheck time.Time
-	restart := errors.New("restart after update")
 	agent := &syncer.Agent{
-		ERP:       erp.NewClient(cfg.ERPURL, cfg.AgentToken),
-		Tally:     tally.NewClient(cfg.Pause(), logf),
-		BooksFrom: cfg.BooksFrom,
-		Poll:      cfg.Poll(),
-		Log:       logf,
-		Now:       time.Now,
+		Config: store.Get,
+		NewERP: func(c config.Config) syncer.ERP { return erp.NewClient(c.ERPURL, c.AgentToken) },
+		Tally:  tally.NewClient(cfg.Pause(), logf),
+		Status: tracker,
+		Log:    logf,
+		Now:    time.Now,
 		Idle: func(ctx context.Context) error {
-			if !*cfg.AutoUpdate || (!lastCheck.IsZero() && time.Since(lastCheck) < updateEvery) {
+			if !*store.Get().AutoUpdate || (!lastCheck.IsZero() && time.Since(lastCheck) < updateEvery) {
 				return nil
 			}
 			lastCheck = time.Now()
 			installed, err := up.CheckAndApply(ctx)
 			switch {
 			case err != nil:
+				tracker.SetUpdate(status.UpdateState{Error: err.Error()})
 				logf("Update check failed, staying on %s: %v", version, err)
 			case installed != "":
 				logf("Updated from %s to %s. Restarting.", version, installed)
-				return restart
+				return errUpdated
+			case version != "dev":
+				tracker.SetUpdate(status.UpdateState{Latest: version})
 			}
 			return nil
 		},
 	}
-	logf("Tally agent %s started. Asking %s every %ds.", version, cfg.ERPURL, cfg.PollSeconds)
-	err := agent.Loop(ctx)
+	logf("Tally agent %s started.", version)
+	err := agent.Loop(loopCtx)
+	stopLoop()
+	windows.Wait()
 	switch {
-	case errors.Is(err, restart):
-		return exitUpdated
+	case errors.Is(err, errUpdated) || restarting.Load():
+		return exitRestart
 	case err != nil:
 		return fail(err)
 	}
@@ -140,12 +186,11 @@ func runCommand(ctx context.Context, cfg config.Config, logf func(string, ...any
 func checkCommand(ctx context.Context, cfg config.Config, logf func(string, ...any), args []string) int {
 	set := flag.NewFlagSet("check", flag.ContinueOnError)
 	address := set.String("tally", "127.0.0.1:9000", "Tally address as host:port")
-	from := set.String("from", time.Now().Format("2006-01")+"-01", "first day to read, yyyy-mm-dd")
+	from := set.String("from", time.Now().Format("2006-01")+"-01", "a day in the month to read, yyyy-mm-dd")
 	if err := set.Parse(args); err != nil {
 		return 2
 	}
-	agent := &syncer.Agent{Tally: tally.NewClient(cfg.Pause(), logf), Log: logf, Now: time.Now}
-	lines, err := agent.Check(ctx, *address, *from)
+	lines, err := syncer.Check(ctx, tally.NewClient(cfg.Pause(), logf), *address, *from)
 	if err != nil {
 		return fail(err)
 	}
@@ -171,8 +216,96 @@ func updateCommand(ctx context.Context, up *updater.Updater) int {
 	return 0
 }
 
-// logger writes each line to the console and to agent.log next to the program (kept to about 5 MB, one old copy).
-func logger(dir string) (func(string, ...any), func()) {
+// guiCommand opens the window. It needs Administrator rights because the window's key is readable only by Administrators and SYSTEM.
+func guiCommand(exe string) int {
+	dir := filepath.Dir(exe)
+	key, err := waitForKey(dir)
+	if errors.Is(err, fs.ErrPermission) && runtime.GOOS == "windows" {
+		if elevateErr := launcher.Elevate(exe, "gui"); elevateErr != nil {
+			launcher.Alert("Tally Agent needs Administrator rights to open: " + elevateErr.Error())
+			return 1
+		}
+		return 0
+	}
+	if err != nil {
+		launcher.Alert(err.Error())
+		return 1
+	}
+	port := config.DefaultUIPort
+	if cfg, err := config.Load(filepath.Join(dir, "agent.json"), os.Getenv); err == nil {
+		port = cfg.UIPort
+	}
+	if err := waitForWindow(port); err != nil {
+		launcher.Alert(err.Error())
+		return 1
+	}
+	if err := launcher.Open(fmt.Sprintf("http://127.0.0.1:%d/?key=%s", port, key)); err != nil {
+		launcher.Alert(err.Error())
+		return 1
+	}
+	return 0
+}
+
+// waitForKey reads the window's key, asking Windows to start the agent if it has not made it yet.
+func waitForKey(dir string) (string, error) {
+	path := filepath.Join(dir, keyFile)
+	started := false
+	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(time.Second) {
+		raw, err := os.ReadFile(path)
+		if err == nil {
+			return strings.TrimSpace(string(raw)), nil
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return "", err
+		}
+		if !started {
+			started = true
+			_ = wintask.Start()
+		}
+	}
+	return "", errors.New("the Tally Agent is not running. Run \"tally-agent install\" as Administrator, or start it with \"tally-agent run\"")
+}
+
+func waitForWindow(port int) error {
+	client := &http.Client{Timeout: 2 * time.Second}
+	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(time.Second) {
+		res, err := client.Get(fmt.Sprintf("http://127.0.0.1:%d/healthz", port))
+		if err == nil {
+			res.Body.Close()
+			if res.StatusCode == http.StatusOK {
+				return nil
+			}
+		}
+	}
+	return fmt.Errorf("the Tally Agent does not answer on port %d. If it was just installed, wait a minute and open it again", port)
+}
+
+// ensureKey returns the key that opens the window, making it the first time. Only Administrators and SYSTEM can read the file.
+func ensureKey(dir string) (string, error) {
+	path := filepath.Join(dir, keyFile)
+	raw, err := os.ReadFile(path)
+	if err == nil && len(strings.TrimSpace(string(raw))) >= 32 {
+		return strings.TrimSpace(string(raw)), nil
+	}
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "", err
+	}
+	buf := make([]byte, 24)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	key := hex.EncodeToString(buf)
+	if err := os.WriteFile(path, []byte(key+"\n"), 0o600); err != nil {
+		return "", err
+	}
+	if err := wintask.RestrictFile(path); err != nil {
+		return "", err
+	}
+	return key, nil
+}
+
+// logger writes each line to the console, to agent.log next to the program (kept to about 5 MB, one old copy) and to the window's log.
+func logger(dir string, book *status.LogBook) (func(string, ...any), func()) {
 	path := filepath.Join(dir, "agent.log")
 	if info, err := os.Stat(path); err == nil && info.Size() > maxLogBytes {
 		_ = os.Rename(path, path+".old")
@@ -184,7 +317,9 @@ func logger(dir string) (func(string, ...any), func()) {
 		closer = func() { _ = file.Close() }
 	}
 	return func(format string, args ...any) {
-		fmt.Fprintf(out, "%s %s\n", time.Now().Format("2006-01-02 15:04:05"), fmt.Sprintf(format, args...))
+		line := fmt.Sprintf("%s %s", time.Now().Format("2006-01-02 15:04:05"), fmt.Sprintf(format, args...))
+		fmt.Fprintln(out, line)
+		book.Add(line)
 	}, closer
 }
 

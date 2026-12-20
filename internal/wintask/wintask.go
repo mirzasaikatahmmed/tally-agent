@@ -116,3 +116,19 @@ func run(name string, args ...string) error {
 	}
 	return nil
 }
+
+// RestrictFile lets only SYSTEM and Administrators read path, for files that hold the agent secret. It does nothing outside Windows.
+func RestrictFile(path string) error {
+	if runtime.GOOS != "windows" {
+		return os.Chmod(path, 0o600)
+	}
+	return run("icacls", path, "/inheritance:r", "/grant:r", "*S-1-5-18:F", "*S-1-5-32-544:F")
+}
+
+// Start asks Task Scheduler to start the agent task now.
+func Start() error {
+	if err := requireWindows(); err != nil {
+		return err
+	}
+	return run("schtasks", "/Run", "/TN", TaskName)
+}

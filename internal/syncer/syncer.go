@@ -8,7 +8,9 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/mirzasaikatahmmed/tally-agent/internal/config"
 	"github.com/mirzasaikatahmmed/tally-agent/internal/erp"
+	"github.com/mirzasaikatahmmed/tally-agent/internal/status"
 	"github.com/mirzasaikatahmmed/tally-agent/internal/tally"
 )
 
@@ -19,33 +21,61 @@ type ERP interface {
 	Finish(ctx context.Context, runID string, ok bool, message string) error
 }
 
+// rejectedWait is how long the agent waits between asks while the ERP refuses its secret.
+const rejectedWait = 30 * time.Second
+
 // Agent reads Tally for the ERP.
 type Agent struct {
-	ERP       ERP
-	Tally     *tally.Client
-	BooksFrom string
-	Poll      time.Duration
-	Log       func(format string, args ...any)
-	Now       func() time.Time
+	// Config returns the current settings. It is read every round, so changes made in the app apply at once.
+	Config func() config.Config
+	NewERP func(config.Config) ERP
+	Tally  *tally.Client
+	Status *status.Tracker
+	Log    func(format string, args ...any)
+	Now    func() time.Time
 	// Idle runs between polls when there is no work. A non-nil error stops the loop (used for self-update).
 	Idle func(ctx context.Context) error
+
+	erpKey    string
+	erpClient ERP
 }
 
-// Loop waits for Sync requests until ctx ends, the ERP rejects the token, or Idle asks to stop.
+func (a *Agent) erp(cfg config.Config) ERP {
+	if key := cfg.ERPURL + "\n" + cfg.AgentToken; a.erpClient == nil || key != a.erpKey {
+		a.erpKey, a.erpClient = key, a.NewERP(cfg)
+	}
+	return a.erpClient
+}
+
+// Loop waits for Sync requests until ctx ends or Idle asks to stop. Problems with the ERP are shown in the app and retried.
 func (a *Agent) Loop(ctx context.Context) error {
+	var lastProblem string
 	for ctx.Err() == nil {
-		job, err := a.ERP.NextJob(ctx)
-		switch {
-		case errors.Is(err, erp.ErrUnauthorized):
-			return err
-		case err != nil:
-			if ctx.Err() != nil {
+		cfg := a.Config()
+		a.Status.SetConfigured(cfg.Configured())
+		wait := cfg.Poll()
+		if cfg.Configured() {
+			job, err := a.erp(cfg).NextJob(ctx)
+			switch {
+			case err == nil:
+				a.Status.ERPOK()
+				lastProblem = ""
+				if job != nil {
+					a.runAndReport(ctx, cfg, job)
+					continue
+				}
+			case ctx.Err() != nil:
 				return nil
+			default:
+				a.Status.ERPError(err)
+				if problem := err.Error(); problem != lastProblem {
+					a.Log("Cannot work with the ERP: %v", err)
+					lastProblem = problem
+				}
+				if errors.Is(err, erp.ErrUnauthorized) {
+					wait = rejectedWait
+				}
 			}
-			a.Log("Cannot reach the ERP: %v", err)
-		case job != nil:
-			a.runAndReport(ctx, job)
-			continue
 		}
 		if a.Idle != nil {
 			if err := a.Idle(ctx); err != nil {
@@ -54,94 +84,106 @@ func (a *Agent) Loop(ctx context.Context) error {
 		}
 		select {
 		case <-ctx.Done():
-		case <-time.After(a.Poll):
+		case <-time.After(wait):
 		}
 	}
 	return nil
 }
 
-func (a *Agent) runAndReport(ctx context.Context, job *erp.Job) {
-	if err := a.RunJob(ctx, job); err != nil {
-		a.Log("Sync failed: %v", err)
-		// The run may be abandoned by a shutdown, so the report gets its own short deadline.
-		report, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-		defer cancel()
-		if finishErr := a.ERP.Finish(report, job.ID, false, err.Error()); finishErr != nil {
-			a.Log("Could not tell the ERP the Sync failed: %v", finishErr)
-		}
+func (a *Agent) runAndReport(ctx context.Context, cfg config.Config, job *erp.Job) {
+	err := a.RunJob(ctx, cfg, job)
+	if err == nil {
+		return
+	}
+	a.Log("Sync failed: %v", err)
+	a.Status.SyncEnd(false, err.Error())
+	// The run may be abandoned by a shutdown, so the report gets its own short deadline.
+	report, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	if finishErr := a.erp(cfg).Finish(report, job.ID, false, err.Error()); finishErr != nil {
+		a.Log("Could not tell the ERP the Sync failed: %v", finishErr)
 	}
 }
 
 // RunJob reads Tally from the date the ERP asked for and sends each month to the ERP.
-func (a *Agent) RunJob(ctx context.Context, job *erp.Job) error {
+func (a *Agent) RunJob(ctx context.Context, cfg config.Config, job *erp.Job) error {
 	address := job.Host + ":" + strconv.Itoa(job.Port)
-	from := a.BooksFrom
+	from := cfg.BooksFrom
 	if job.ReadFrom != nil && *job.ReadFrom != "" {
 		from = *job.ReadFrom
 	}
+	a.Status.SyncStart(job.ID, address)
 	if from == "" {
-		return errors.New("everything was asked for, but the first day of the books is not known: set books_from in agent.json and press Sync again")
+		return errors.New("everything was asked for, but the first day of the books is not known: set it under Settings in the Tally Agent app and press Sync again")
 	}
-	to := a.Now().AddDate(0, 0, 31).Format("2006-01-02")
-	periods, err := tally.Months(from, to)
+	periods, err := tally.Months(from, a.Now().AddDate(0, 0, 31).Format("2006-01-02"))
 	if err != nil {
 		return err
 	}
+	a.Tally.Pause = cfg.Pause()
 	a.Log("Sync %s: reading Tally at %s from %s", job.ID, address, from)
-	masters, err := a.readMasters(ctx, address)
+	masters, err := ReadMasters(ctx, a.Tally, address)
 	if err != nil {
 		return err
 	}
 	a.Log("Masters: %d groups, %d ledgers", len(masters.Groups), len(masters.Ledgers))
+	a.Status.SyncTotal(len(periods))
+	client := a.erp(cfg)
 	read, added := 0, 0
 	for _, period := range periods {
+		a.Status.SyncPhase("Reading " + period[0][:7])
 		xml, err := a.Tally.Do(ctx, address, tally.Collection("Vs", "Voucher", tally.VoucherFields, period[0], period[1]), "vouchers "+period[0])
 		if err != nil {
 			return err
 		}
 		if tally.CountVouchers(xml) == 0 {
+			a.Status.SyncProgress(0, 0)
 			continue
 		}
-		chunk, err := a.ERP.SendVouchers(ctx, job.ID, xml, masters)
+		a.Status.SyncPhase("Sending " + period[0][:7] + " to the ERP")
+		chunk, err := client.SendVouchers(ctx, job.ID, xml, masters)
 		if err != nil {
 			return fmt.Errorf("sending %s to the ERP: %w", period[0][:7], err)
 		}
 		read += chunk.Vouchers
 		added += chunk.Added
+		a.Status.SyncProgress(chunk.Vouchers, chunk.Added)
 		a.Log("%s: %d vouchers read, %d new", period[0][:7], chunk.Vouchers, chunk.Added)
 	}
-	if err := a.ERP.Finish(ctx, job.ID, true, fmt.Sprintf("Read %d vouchers from Tally, %d were new.", read, added)); err != nil {
+	message := fmt.Sprintf("Read %d vouchers from Tally, %d were new.", read, added)
+	if err := client.Finish(ctx, job.ID, true, message); err != nil {
 		return fmt.Errorf("telling the ERP the Sync is done: %w", err)
 	}
+	a.Status.SyncEnd(true, message)
 	a.Log("Done: %d read, %d new", read, added)
 	return nil
 }
 
-func (a *Agent) readMasters(ctx context.Context, address string) (tally.Masters, error) {
-	groups, err := a.Tally.Do(ctx, address, tally.Collection("Gs", "Group", "Name,Parent", "", ""), "groups")
+// ReadMasters reads the groups and ledgers of the company in Tally.
+func ReadMasters(ctx context.Context, client *tally.Client, address string) (tally.Masters, error) {
+	groups, err := client.Do(ctx, address, tally.Collection("Gs", "Group", "Name,Parent", "", ""), "groups")
 	if err != nil {
 		return tally.Masters{}, err
 	}
-	ledgers, err := a.Tally.Do(ctx, address, tally.Collection("Ls", "Ledger", "Name,Parent", "", ""), "ledgers")
+	ledgers, err := client.Do(ctx, address, tally.Collection("Ls", "Ledger", "Name,Parent", "", ""), "ledgers")
 	if err != nil {
 		return tally.Masters{}, err
 	}
 	return tally.Masters{Groups: tally.ParseMasters(groups, "GROUP"), Ledgers: tally.ParseMasters(ledgers, "LEDGER")}, nil
 }
 
-// Check reads one stretch of Tally and reports what it found without sending anything to the ERP. It returns the lines to print.
-func (a *Agent) Check(ctx context.Context, address, from string) ([]string, error) {
+// Check reads the masters and one month of vouchers (the month of from) and reports what it found. It sends nothing to the ERP.
+func Check(ctx context.Context, client *tally.Client, address, from string) ([]string, error) {
 	start, err := time.Parse("2006-01-02", from)
 	if err != nil {
-		return nil, fmt.Errorf("bad --from date %q (use yyyy-mm-dd)", from)
+		return nil, fmt.Errorf("bad date %q (use yyyy-mm-dd)", from)
 	}
-	to := time.Date(start.Year(), start.Month()+1, 0, 0, 0, 0, 0, time.UTC)
-	masters, err := a.readMasters(ctx, address)
+	masters, err := ReadMasters(ctx, client, address)
 	if err != nil {
 		return nil, err
 	}
-	end := to.Format("2006-01-02")
-	xml, err := a.Tally.Do(ctx, address, tally.Collection("Vs", "Voucher", tally.VoucherFields, from, end), "vouchers")
+	end := time.Date(start.Year(), start.Month()+1, 0, 0, 0, 0, 0, time.UTC).Format("2006-01-02")
+	xml, err := client.Do(ctx, address, tally.Collection("Vs", "Voucher", tally.VoucherFields, from, end), "vouchers")
 	if err != nil {
 		return nil, err
 	}

@@ -116,3 +116,22 @@ func TestRefusesPlainHTTPDownloads(t *testing.T) {
 		t.Fatal("http downloads must be refused")
 	}
 }
+
+func TestLatestReportsWithoutInstalling(t *testing.T) {
+	u, exe := newUpdater(t, fakeRelease(t, "v1.1.0", "new program", sha("new program")), "v1.0.0")
+	info, err := u.Latest(t.Context())
+	if err != nil || info.Tag != "v1.1.0" || !info.Newer {
+		t.Fatalf("info=%+v err=%v", info, err)
+	}
+	if read(t, exe) != "old program" {
+		t.Fatal("looking must not install")
+	}
+	u.Current = "v1.1.0"
+	if info, _ := u.Latest(t.Context()); info.Newer {
+		t.Fatal("the same version is not newer")
+	}
+	u.Current = "dev"
+	if _, err := u.Latest(t.Context()); err == nil {
+		t.Fatal("a development build has nothing to compare")
+	}
+}

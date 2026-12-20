@@ -25,7 +25,11 @@ type Config struct {
 	TallyPauseMS int    `json:"tally_pause_ms"`
 	AutoUpdate   *bool  `json:"auto_update"`
 	UpdateRepo   string `json:"update_repo"`
+	UIPort       int    `json:"ui_port"`
 }
+
+// DefaultUIPort is where the agent's window talks to the background agent (this computer only).
+const DefaultUIPort = 47615
 
 var (
 	datePattern = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
@@ -116,6 +120,12 @@ func (c Config) withDefaults() (Config, error) {
 	if !repoPattern.MatchString(c.UpdateRepo) {
 		return Config{}, fmt.Errorf("update_repo must look like owner/name (got %q)", c.UpdateRepo)
 	}
+	if c.UIPort == 0 {
+		c.UIPort = DefaultUIPort
+	}
+	if c.UIPort < 1024 || c.UIPort > 65535 {
+		return Config{}, fmt.Errorf("ui_port must be between 1024 and 65535 (got %d)", c.UIPort)
+	}
 	if c.AutoUpdate == nil {
 		on := true
 		c.AutoUpdate = &on
@@ -123,10 +133,13 @@ func (c Config) withDefaults() (Config, error) {
 	return c, nil
 }
 
+// Configured reports whether the ERP address and agent secret are both set.
+func (c Config) Configured() bool { return c.ERPURL != "" && c.AgentToken != "" }
+
 // RequireERP reports whether the settings needed to talk to the ERP are present.
 func (c Config) RequireERP() error {
-	if c.ERPURL == "" || c.AgentToken == "" {
-		return errors.New("erp_url and agent_token are not set: fill them in agent.json (see agent.example.json)")
+	if !c.Configured() {
+		return errors.New("erp_url and agent_token are not set: open the Tally Agent app and enter them, or fill them in agent.json")
 	}
 	return nil
 }

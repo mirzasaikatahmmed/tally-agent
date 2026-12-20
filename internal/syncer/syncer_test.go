@@ -11,7 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mirzasaikatahmmed/tally-agent/internal/config"
 	"github.com/mirzasaikatahmmed/tally-agent/internal/erp"
+	"github.com/mirzasaikatahmmed/tally-agent/internal/status"
 	"github.com/mirzasaikatahmmed/tally-agent/internal/tally"
 )
 
@@ -79,19 +81,31 @@ func fakeTally(t *testing.T) (host string, port int) {
 func newAgent(f *fakeERP) *Agent {
 	client := tally.NewClient(0, func(string, ...any) {})
 	client.Sleep = func(context.Context, time.Duration) {}
-	return &Agent{ERP: f, Tally: client, Poll: time.Millisecond, Log: func(string, ...any) {}, Now: func() time.Time { return time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC) }}
+	cfg := config.Config{ERPURL: "https://erp.example.com", AgentToken: "t", PollSeconds: 2}
+	return &Agent{
+		Config: func() config.Config { return cfg },
+		NewERP: func(config.Config) ERP { return f },
+		Tally:  client, Status: status.New("test"),
+		Log: func(string, ...any) {},
+		Now: func() time.Time { return time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC) },
+	}
 }
 
 func TestRunJobSendsOnlyMonthsThatHaveVouchers(t *testing.T) {
 	host, port := fakeTally(t)
 	from := "2026-11-04"
 	f := &fakeERP{}
-	err := newAgent(f).RunJob(t.Context(), &erp.Job{ID: "run-1", Host: host, Port: port, ReadFrom: &from})
+	agent := newAgent(f)
+	err := agent.RunJob(t.Context(), agent.Config(), &erp.Job{ID: "run-1", Host: host, Port: port, ReadFrom: &from})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(f.sent) != 1 || len(f.finished) != 1 || !f.ok[0] || !strings.Contains(f.finished[0], "Read 2 vouchers") {
 		t.Fatalf("sent=%d finished=%v ok=%v", len(f.sent), f.finished, f.ok)
+	}
+	s := agent.Status.Snapshot()
+	if s.Sync.Running || s.Last == nil || !s.Last.OK || s.TallyAddress == "" {
+		t.Fatalf("the app must be told how it went: %+v", s)
 	}
 }
 
@@ -103,14 +117,50 @@ func TestLoopReportsFailureAndStopsWhenIdleSaysSo(t *testing.T) {
 	if err := agent.Loop(t.Context()); !errors.Is(err, stop) {
 		t.Fatalf("want stop, got %v", err)
 	}
-	if len(f.ok) != 1 || f.ok[0] || !strings.Contains(f.finished[0], "books_from") {
+	if len(f.ok) != 1 || f.ok[0] || !strings.Contains(f.finished[0], "first day of the books") {
 		t.Fatalf("a job with no start date must be reported as failed: ok=%v %v", f.ok, f.finished)
+	}
+	if s := agent.Status.Snapshot(); s.Last == nil || s.Last.OK {
+		t.Fatalf("the app must show the failure: %+v", s.Last)
 	}
 }
 
+func TestLoopWaitsQuietlyUntilConfigured(t *testing.T) {
+	f := &fakeERP{}
+	agent := newAgent(f)
+	agent.Config = func() config.Config { return config.Config{PollSeconds: 2} }
+	stop := errors.New("stop")
+	agent.Idle = func(context.Context) error { return stop }
+	if err := agent.Loop(t.Context()); !errors.Is(err, stop) {
+		t.Fatalf("want stop, got %v", err)
+	}
+	if agent.Status.Snapshot().Configured || agent.Status.Snapshot().ERP.Known {
+		t.Fatal("without settings the agent must not call the ERP")
+	}
+}
+
+func TestRejectedTokenIsShownNotFatal(t *testing.T) {
+	agent := newAgent(&fakeERP{})
+	agent.NewERP = func(config.Config) ERP { return &rejecting{} }
+	stop := errors.New("stop")
+	agent.Idle = func(context.Context) error { return stop }
+	if err := agent.Loop(t.Context()); !errors.Is(err, stop) {
+		t.Fatalf("a rejected token must not end the agent: %v", err)
+	}
+	if s := agent.Status.Snapshot(); !s.ERP.Known || s.ERP.OK || !strings.Contains(s.ERP.Error, "agent token") {
+		t.Fatalf("the app must show why: %+v", s.ERP)
+	}
+}
+
+type rejecting struct{ fakeERP }
+
+func (*rejecting) NextJob(context.Context) (*erp.Job, error) { return nil, erp.ErrUnauthorized }
+
 func TestCheckLooksRight(t *testing.T) {
 	host, port := fakeTally(t)
-	lines, err := newAgent(&fakeERP{}).Check(t.Context(), host+":"+strconv.Itoa(port), "2026-12-01")
+	client := tally.NewClient(0, func(string, ...any) {})
+	client.Sleep = func(context.Context, time.Duration) {}
+	lines, err := Check(t.Context(), client, host+":"+strconv.Itoa(port), "2026-12-01")
 	if err != nil {
 		t.Fatal(err)
 	}

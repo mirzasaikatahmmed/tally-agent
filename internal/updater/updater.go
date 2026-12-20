@@ -50,6 +50,7 @@ func AssetName() string {
 
 type release struct {
 	Tag    string `json:"tag_name"`
+	Body   string `json:"body"`
 	Assets []struct {
 		Name string `json:"name"`
 		URL  string `json:"browser_download_url"`
@@ -90,15 +91,46 @@ func parseVersion(v string) ([3]int, bool) {
 // CleanupOld removes the previous program file left behind by an update.
 func CleanupOld(exePath string) { _ = os.Remove(exePath + ".old") }
 
+// Info is what the newest release looks like compared with the running program.
+type Info struct {
+	Tag   string `json:"tag"`
+	Notes string `json:"notes"`
+	Newer bool   `json:"newer"`
+}
+
+// Latest looks at the newest release without installing it.
+func (u *Updater) Latest(ctx context.Context) (Info, error) {
+	if _, ok := parseVersion(u.Current); !ok {
+		return Info{}, errors.New("this is a development build, which does not update itself")
+	}
+	rel, err := u.latestRelease(ctx)
+	if err != nil {
+		return Info{}, err
+	}
+	notes := rel.Body
+	if len(notes) > 2000 {
+		notes = notes[:2000]
+	}
+	return Info{Tag: rel.Tag, Notes: notes, Newer: Newer(rel.Tag, u.Current)}, nil
+}
+
+func (u *Updater) latestRelease(ctx context.Context) (release, error) {
+	var rel release
+	if err := u.getJSON(ctx, u.APIBase+"/repos/"+u.Repo+"/releases/latest", &rel); err != nil {
+		return release{}, fmt.Errorf("checking for a new version: %w", err)
+	}
+	return rel, nil
+}
+
 // CheckAndApply installs the newest release if it is newer than the running version. It returns the new version, or "" if nothing changed.
 // The program file is only replaced after the download matches the release's checksum; on any failure the old file is kept.
 func (u *Updater) CheckAndApply(ctx context.Context) (string, error) {
 	if _, ok := parseVersion(u.Current); !ok {
 		return "", nil
 	}
-	var rel release
-	if err := u.getJSON(ctx, u.APIBase+"/repos/"+u.Repo+"/releases/latest", &rel); err != nil {
-		return "", fmt.Errorf("checking for a new version: %w", err)
+	rel, err := u.latestRelease(ctx)
+	if err != nil {
+		return "", err
 	}
 	if !Newer(rel.Tag, u.Current) {
 		return "", nil

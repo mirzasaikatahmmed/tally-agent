@@ -14,19 +14,27 @@ the ERP, the agent reads Tally and sends the vouchers to the ERP, which adds the
    Then press **Agent secret** and copy the secret. It is shown once.
 3. Download [`tally-agent-setup.exe`](../../releases/latest/download/tally-agent-setup.exe) on that computer and run it as Administrator
    (Windows may show a "publisher unknown" warning because the program is not code-signed: choose *More info → Run anyway*).
-4. Fill in the ERP address, the agent secret and (optionally) the first day of the books, then finish. The agent is installed in
-   `C:\Program Files\TallyAgent`, started, and set to start whenever Windows starts, **without anyone signing in**. It restarts by itself if it stops.
-5. Check that Tally can be read (sends nothing), in a Command Prompt opened as Administrator:
+4. The installer puts the agent in `C:\Program Files\TallyAgent`, starts it, and sets it to start whenever Windows starts, **without anyone
+   signing in** (it restarts by itself if it stops). It adds a **Tally Agent** icon to the Desktop and Start menu and opens the window.
+5. In the window, under **Settings**, enter the ERP address, the agent secret and the first day of the books, and press **Save settings**
+   (the wizard can ask for these too, but they are optional). Press **Test Tally** to check that Tally answers.
 
-   ```
-   "C:\Program Files\TallyAgent\tally-agent.exe" check --from 2026-12-01 --tally 127.0.0.1:9000
-   ```
+Silent install (for scripts): `tally-agent-setup.exe /VERYSILENT /ERPURL=https://... /TOKEN=... /BOOKSFROM=2024-03-01` (all three optional).
+Running the installer again keeps the existing settings. Uninstall from **Settings → Apps → Tally Agent**; that stops the agent and deletes its folder.
 
-   It should print `Looks right.` If it says "Something is missing", send its output to the developer.
+## The Tally Agent window
 
-Silent install (for scripts): `tally-agent-setup.exe /VERYSILENT /ERPURL=https://... /TOKEN=... /BOOKSFROM=2024-03-01`.
-Running the installer again keeps the existing `agent.json`. Uninstall from **Settings → Apps → Tally Agent**; that stops the agent and deletes its folder.
-`agent.json` holds the secret, so the installer lets only Administrators and SYSTEM read it.
+Open the **Tally Agent** icon (Windows asks to allow Administrator rights, because the window can change the agent secret). Everything is in the window:
+
+* **Status:** whether the ERP answers, whether Tally answers (**Test Tally**, optionally with one month of vouchers), the Sync in progress month by month, and the last result.
+* **Settings:** ERP address, agent secret (never shown again, leave empty to keep it), first day of the books, how often to ask the ERP. Saving applies at once.
+* **Updates:** the installed and newest version, **Check for updates**, **Update now** and an automatic-update switch.
+* **Log**, **Copy log**, and **Restart agent**.
+
+How it works: the agent runs in the background (a Windows scheduled task as SYSTEM) and also serves the window's page on `127.0.0.1:47615` of that
+computer only. The Desktop icon starts the agent's own `tally-agent gui` command, which reads the window's key from `ui.key` (readable only by
+Administrators and SYSTEM) and opens the page in an Edge app window. Nothing else on the computer or the network can open it. "Update now" and
+"Restart agent" make the agent exit; Windows starts it again in about a minute and the window reloads itself.
 
 ### Without the installer
 
@@ -38,7 +46,7 @@ The agent writes `agent.log` next to itself.
 
 ## Settings
 
-`agent.json` (next to the program), or environment variables of the same name in capitals (`ERP_URL`, `AGENT_TOKEN`, ...). Environment wins.
+`agent.json` next to the program; the window edits it for you. Environment variables of the same name in capitals (`ERP_URL`, `AGENT_TOKEN`, ...) win over the file.
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
@@ -49,6 +57,7 @@ The agent writes `agent.log` next to itself.
 | `tally_pause_ms` | 400 | Pause after each request to Tally, which is easily overloaded |
 | `auto_update` | true | Install newer releases automatically |
 | `update_repo` | this repository | Where releases come from (`owner/name`) |
+| `ui_port` | 47615 | Port of the window on this computer (1024 to 65535) |
 
 ## What a Sync does
 
@@ -85,11 +94,14 @@ go build -ldflags "-X main.version=v0.2.0" -o tally-agent.exe ./cmd/tally-agent 
 ## Layout
 
 ```
-cmd/tally-agent     command line (run, check, update, install, uninstall, version)
+cmd/tally-agent     command line (gui, run, check, update, install, uninstall, version)
 internal/config     agent.json and environment settings
 internal/tally      read-only requests to Tally, XML parsing
 internal/erp        calls to the ERP's /api/tally-agent endpoints
 internal/syncer     the Sync loop
+internal/status     what the window shows (state, log)
+internal/ui         the window's local web page and API (index.html is embedded)
+internal/launcher   opens the window (Edge app mode), elevation
 internal/updater    self-update from GitHub releases
 internal/wintask    Windows Task Scheduler install (boot, SYSTEM)
 installer/          Inno Setup script for tally-agent-setup.exe

@@ -8,13 +8,12 @@ import (
 	"time"
 )
 
-// VoucherFields are the voucher fields requested from Tally, including the nested ledger and stock lines.
+// VoucherFields are the voucher fields requested from Tally, including the nested ledger and stock lines. This is the set that
+// Tally's live interface is known to answer: asking for more nested fields (allocations, flags) made Tally drop the connection.
 var VoucherFields = strings.Join([]string{
-	"Date", "VoucherTypeName", "VoucherNumber", "GUID", "PartyLedgerName", "Narration", "Reference", "IsCancelled", "IsOptional",
+	"Date", "VoucherTypeName", "VoucherNumber", "PartyLedgerName", "Narration", "Reference",
 	"AllLedgerEntries.LedgerName", "AllLedgerEntries.Amount", "AllLedgerEntries.IsDeemedPositive",
-	"AllInventoryEntries.StockItemName", "AllInventoryEntries.ActualQty", "AllInventoryEntries.BilledQty", "AllInventoryEntries.Amount",
-	"AllInventoryEntries.IsDeemedPositive", "AllInventoryEntries.GodownName",
-	"AllInventoryEntries.AccountingAllocations.LedgerName", "AllInventoryEntries.AccountingAllocations.Amount",
+	"AllInventoryEntries.StockItemName", "AllInventoryEntries.ActualQty", "AllInventoryEntries.Amount", "AllInventoryEntries.GodownName",
 }, ",")
 
 // Master is a ledger or group name with its parent group (nil for a top-level group).

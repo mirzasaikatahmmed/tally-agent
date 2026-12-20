@@ -125,6 +125,7 @@ const call = async (path, method = 'GET', body) => {
   return { status: res.status, ok: res.ok, data };
 };
 const ago = (iso) => { if (!iso) return ''; const s = Math.max(0, Math.round((Date.now() - new Date(iso)) / 1000)); return s < 60 ? s + ' s ago' : s < 3600 ? Math.round(s / 60) + ' min ago' : s < 86400 ? Math.round(s / 3600) + ' h ago' : Math.round(s / 86400) + ' days ago'; };
+const dur = (iso) => { if (!iso) return ''; const s = Math.max(0, Math.round((Date.now() - new Date(iso)) / 1000)); return s < 60 ? s + ' s' : s < 3600 ? Math.floor(s / 60) + ' min ' + (s % 60) + ' s' : Math.floor(s / 3600) + ' h ' + Math.floor((s % 3600) / 60) + ' min'; };
 const note = (el, text, kind) => { el.textContent = ''; if (!text) return; const d = document.createElement('div'); d.className = 'note ' + (kind || ''); d.textContent = text; el.appendChild(d); };
 let formLoaded = false, latestNewer = false, busyTally = false;
 
@@ -161,7 +162,11 @@ function renderSync(s) {
   if (s.sync.running) {
     const pct = s.sync.total ? Math.round(100 * s.sync.done / s.sync.total) : 0;
     const bar = document.createElement('div'); bar.className = 'bar'; const i = document.createElement('i'); i.style.width = pct + '%'; bar.appendChild(i); box.appendChild(bar);
-    line(['Now', s.sync.phase || '…']); line(['Months', s.sync.done + ' of ' + (s.sync.total || '?')]); line(['Vouchers read / new', s.sync.read + ' / ' + s.sync.added]);
+    line(['Now', s.sync.phase || '…']); line(['This step for', dur(s.sync.phaseAt)]); line(['Whole Sync for', dur(s.sync.startedAt)]);
+    line(['Months', s.sync.done + ' of ' + (s.sync.total || '?')]); line(['Vouchers read / new', s.sync.read + ' / ' + s.sync.added]);
+    const stop = document.createElement('button'); stop.textContent = 'Stop sync'; stop.style.marginTop = '12px';
+    stop.onclick = async () => { if (!confirm('Stop this Sync? Nothing is lost: what was already sent stays in the ERP, and you can press Sync again later.')) return; stop.disabled = true; const r = await call('/api/sync/stop', 'POST', {}); if (!r.ok) alert(r.data.error || 'Could not stop.'); refresh(); };
+    box.appendChild(stop);
   } else if (s.last) {
     line(['Last Sync', ago(s.last.at)], s.last.ok ? 'good' : 'badtext');
     note(box, s.last.message, s.last.ok ? 'ok' : 'bad');

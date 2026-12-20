@@ -3,6 +3,7 @@ package syncer
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -164,7 +165,51 @@ func TestCheckLooksRight(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(lines) != 3 || !strings.Contains(lines[1], "2026-12-01 to 2026-12-31: 2 vouchers") || lines[2] != "Looks right." {
+	if len(lines) != 4 || !strings.Contains(lines[1], "2026-12-01 to 2026-12-31: 2 vouchers") || !strings.Contains(lines[2], "Tally took") || lines[3] != "Looks right." {
 		t.Fatalf("unexpected %v", lines)
+	}
+}
+
+func TestStopEndsTheSyncAndTellsTheERP(t *testing.T) {
+	hanging := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body) // the server only notices a hung-up client after the body was read
+		<-r.Context().Done()
+	}))
+	defer hanging.Close()
+	host, portText, _ := net.SplitHostPort(strings.TrimPrefix(hanging.URL, "http://"))
+	port, _ := strconv.Atoi(portText)
+	from := "2026-12-01"
+	f := &fakeERP{jobs: []*erp.Job{{ID: "run-3", Host: host, Port: port, ReadFrom: &from}}}
+	agent := newAgent(f)
+	done := errors.New("done")
+	agent.Idle = func(context.Context) error { return done }
+	result := make(chan error, 1)
+	go func() { result <- agent.Loop(t.Context()) }()
+	deadline := time.Now().Add(5 * time.Second)
+	for !agent.Status.Running() {
+		if time.Now().After(deadline) {
+			t.Fatal("the Sync never started")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !agent.Stop() {
+		t.Fatal("Stop must report that a Sync was running")
+	}
+	select {
+	case err := <-result:
+		if !errors.Is(err, done) {
+			t.Fatalf("got %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the Sync did not end after Stop")
+	}
+	if len(f.ok) != 1 || f.ok[0] || !strings.Contains(f.finished[0], "Stopped by the user") {
+		t.Fatalf("the ERP must be told the run was stopped: ok=%v %v", f.ok, f.finished)
+	}
+	if agent.Stop() {
+		t.Fatal("nothing is running any more")
+	}
+	if s := agent.Status.Snapshot(); s.Sync.Running || s.Last == nil || s.Last.OK {
+		t.Fatalf("the window must show it stopped: %+v", s)
 	}
 }

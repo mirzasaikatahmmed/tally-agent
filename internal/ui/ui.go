@@ -49,6 +49,7 @@ type Deps struct {
 	Key          string
 	Port         int
 	Restart      func()
+	StopSync     func() bool
 	RestartDelay time.Duration
 }
 
@@ -73,6 +74,7 @@ func New(d Deps) http.Handler {
 	mux.HandleFunc("POST /api/tally/test", s.tallyTest)
 	mux.HandleFunc("POST /api/update/check", s.updateCheck)
 	mux.HandleFunc("POST /api/update/apply", s.updateApply)
+	mux.HandleFunc("POST /api/sync/stop", s.stopSync)
 	mux.HandleFunc("POST /api/restart", s.restart)
 	return s.guard(mux)
 }
@@ -281,6 +283,14 @@ func (s *server) updateApply(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "installed": installed, "restarting": true})
 	time.AfterFunc(s.RestartDelay, s.Restart)
+}
+
+func (s *server) stopSync(w http.ResponseWriter, _ *http.Request) {
+	if !s.Status.Running() || s.StopSync == nil || !s.StopSync() {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "No Sync is running."})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *server) restart(w http.ResponseWriter, r *http.Request) {

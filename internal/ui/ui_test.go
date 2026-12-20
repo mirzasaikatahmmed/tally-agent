@@ -38,6 +38,7 @@ type env struct {
 	tracker  *status.Tracker
 	releases *fakeReleases
 	restarts chan struct{}
+	stops    int
 }
 
 func newEnv(t *testing.T) *env {
@@ -52,7 +53,7 @@ func newEnv(t *testing.T) *env {
 	client := tally.NewClient(0, func(string, ...any) {})
 	client.Sleep = func(context.Context, time.Duration) {}
 	e.handler = New(Deps{Store: store, Status: e.tracker, Log: status.NewLogBook(10), Tally: client, Releases: e.releases, Key: testKey, Port: 47615,
-		Restart: func() { e.restarts <- struct{}{} }, RestartDelay: time.Millisecond})
+		Restart: func() { e.restarts <- struct{}{} }, RestartDelay: time.Millisecond, StopSync: func() bool { e.stops++; return true }})
 	return e
 }
 
@@ -217,5 +218,16 @@ func TestTallyTestReadsMasters(t *testing.T) {
 	rec := e.do("POST", "/api/tally/test", `{"address":"`+strings.TrimPrefix(tallyServer.URL, "http://")+`"}`)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"ok":true`) || !strings.Contains(rec.Body.String(), "1 groups, 1 ledgers") {
 		t.Fatalf("%d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestStopSyncOnlyWhileSyncing(t *testing.T) {
+	e := newEnv(t)
+	if rec := e.do("POST", "/api/sync/stop", "{}"); rec.Code != http.StatusConflict || e.stops != 0 {
+		t.Fatalf("nothing to stop: %d", rec.Code)
+	}
+	e.tracker.SyncStart("run-1", "127.0.0.1:9000")
+	if rec := e.do("POST", "/api/sync/stop", "{}"); rec.Code != http.StatusOK || e.stops != 1 {
+		t.Fatalf("stop: %d stops=%d", rec.Code, e.stops)
 	}
 }

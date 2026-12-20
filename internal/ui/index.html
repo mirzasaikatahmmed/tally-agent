@@ -36,7 +36,7 @@
   .good { color: var(--green); } .badtext { color: var(--red); }
   label { display: block; font-weight: 600; margin: 12px 0 4px; }
   label small { font-weight: 400; color: var(--muted); }
-  input[type=text], input[type=password], input[type=number] { width: 100%; padding: 8px 10px; border: 1px solid #c3cfca; border-radius: 7px; font: inherit; background: #fff; }
+  input[type=text], input[type=password], input[type=number], input[type=date] { width: 100%; padding: 8px 10px; border: 1px solid #c3cfca; border-radius: 7px; font: inherit; background: #fff; }
   input:focus-visible, button:focus-visible { outline: 2px solid var(--green); outline-offset: 1px; }
   .inline { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
   .inline input[type=text] { flex: 1; min-width: 120px; }
@@ -73,8 +73,8 @@
       <div class="row"><b>Tally</b><span id="tally" class="muted">not tested</span></div>
       <label for="taddr">Tally address <small>(this computer is usually 127.0.0.1:9000)</small></label>
       <div class="inline"><input id="taddr" type="text" placeholder="127.0.0.1:9000" autocomplete="off"><button id="ttest">Test Tally</button></div>
-      <label for="tfrom">Also read one month of vouchers <small>(optional, a date inside the month, yyyy-mm-dd)</small></label>
-      <input id="tfrom" type="text" placeholder="2026-12-01" autocomplete="off">
+      <label for="tfrom">Also read one month of vouchers <small>(optional: pick any day in that month)</small></label>
+      <input id="tfrom" type="date">
       <div id="tresult"></div>
     </section>
 
@@ -91,8 +91,8 @@
     <input id="erpUrl" type="text" autocomplete="off">
     <label for="token">Agent secret <small id="tokenHint"></small></label>
     <input id="token" type="password" autocomplete="new-password">
-    <label for="booksFrom">First day of the books <small>(yyyy-mm-dd; used when the ERP asks for everything)</small></label>
-    <input id="booksFrom" type="text" placeholder="2024-03-01" autocomplete="off">
+    <label for="booksFrom">First day of the books <small>(used when the ERP asks for everything)</small></label>
+    <input id="booksFrom" type="date">
     <label for="poll">Ask the ERP every <small>(seconds, at least 2)</small></label>
     <input id="poll" type="number" min="2" max="600">
     <div class="actions"><button id="save" class="primary">Save settings</button></div>

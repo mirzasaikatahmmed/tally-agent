@@ -31,7 +31,7 @@ Open the **Tally Agent** icon (Windows asks to allow Administrator rights, becau
 * **Updates:** the installed and newest version, **Check for updates**, **Update now** and an automatic-update switch.
 * **Log**, **Copy log**, and **Restart agent**.
 
-How it works: the agent runs in the background (a Windows scheduled task as SYSTEM) and also serves the window's page on `127.0.0.1:47615` of that
+How it works: the agent runs in the background (a Windows scheduled task as SYSTEM that starts a small supervisor, which keeps the agent running and starts it again within about a second after an update or "Restart agent", without waiting for Task Scheduler) and also serves the window's page on `127.0.0.1:47615` of that
 computer only. The Desktop icon starts the agent's own `tally-agent gui` command, which reads the window's key from `ui.key` (readable only by
 Administrators and SYSTEM) and opens the page in an Edge app window. Nothing else on the computer or the network can open it. "Update now" and
 "Restart agent" make the agent exit; Windows starts it again in about a minute and the window reloads itself.
@@ -86,6 +86,8 @@ The Release workflow runs the tests, builds Windows/Linux/macOS programs with th
 (`installer/tally-agent.iss`, Inno Setup), writes `checksums.txt` and publishes the release. CI also builds the installer on every PR and
 keeps it as a downloadable artifact for 3 days, so installer changes can be tried before a release. A program built by hand (`go build`) reports `dev` and never updates itself.
 
+To redraw the icon: `go run assets/gen/main.go`, then `rsrc -arch amd64 -ico assets/icon.ico -o cmd/tally-agent/rsrc_windows_amd64.syso` (`go install github.com/akavel/rsrc@v0.10.2`, a developer tool only; the program has no dependencies).
+
 ```
 go test ./...
 go build -ldflags "-X main.version=v0.2.0" -o tally-agent.exe ./cmd/tally-agent     # Windows: GOOS=windows GOARCH=amd64
@@ -99,6 +101,8 @@ internal/config     agent.json and environment settings
 internal/tally      read-only requests to Tally, XML parsing
 internal/erp        calls to the ERP's /api/tally-agent endpoints
 internal/syncer     the Sync loop
+internal/supervisor keeps the agent running and restarts it after updates
+assets/             logo and icon (assets/gen draws them; the exe icon is cmd/tally-agent/rsrc_windows_amd64.syso, made with rsrc)
 internal/status     what the window shows (state, log)
 internal/ui         the window's local web page and API (index.html is embedded)
 internal/launcher   opens the window (Edge app mode), elevation

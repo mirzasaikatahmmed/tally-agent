@@ -26,6 +26,9 @@ import (
 //go:embed index.html
 var page []byte
 
+//go:embed logo.png
+var logo []byte
+
 const (
 	cookieName = "tally_agent_ui"
 	guardHdr   = "X-Tally-Agent"
@@ -67,6 +70,8 @@ func New(d Deps) http.Handler {
 	s := &server{Deps: d, hosts: map[string]bool{fmt.Sprintf("127.0.0.1:%d", d.Port): true, fmt.Sprintf("localhost:%d", d.Port): true}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) })
+	mux.HandleFunc("GET /icon.png", s.icon)
+	mux.HandleFunc("GET /favicon.ico", s.icon)
 	mux.HandleFunc("GET /{$}", s.index)
 	mux.HandleFunc("GET /api/status", s.statusHandler)
 	mux.HandleFunc("PUT /api/settings", s.saveSettings)
@@ -79,12 +84,30 @@ func New(d Deps) http.Handler {
 	return s.guard(mux)
 }
 
-// Serve listens on 127.0.0.1 until ctx ends.
-func Serve(ctx context.Context, d Deps) error {
-	listener, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", d.Port))
+// Listen claims the window's port on 127.0.0.1. Only one agent can hold it, which is also how a second agent on the computer is noticed.
+func Listen(port int) (net.Listener, error) {
+	listener, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
 	if err != nil {
-		return fmt.Errorf("the window's port %d is not available: %w", d.Port, err)
+		return nil, fmt.Errorf("the window's port %d is not available: %w", port, err)
 	}
+	return listener, nil
+}
+
+// AgentAnswers reports whether a Tally Agent already serves its window on port.
+func AgentAnswers(port int) bool {
+	client := &http.Client{Timeout: 2 * time.Second}
+	res, err := client.Get(fmt.Sprintf("http://127.0.0.1:%d/healthz", port))
+	if err != nil {
+		return false
+	}
+	defer res.Body.Close()
+	body := make([]byte, 16)
+	n, _ := res.Body.Read(body)
+	return res.StatusCode == http.StatusOK && strings.TrimSpace(string(body[:n])) == "ok"
+}
+
+// Serve serves the window on listener until ctx ends.
+func Serve(ctx context.Context, d Deps, listener net.Listener) error {
 	srv := &http.Server{Handler: New(d), ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		<-ctx.Done()
@@ -106,7 +129,7 @@ func (s *server) guard(next http.Handler) http.Handler {
 			http.Error(w, "not allowed", http.StatusForbidden)
 			return
 		}
-		if r.URL.Path == "/healthz" {
+		if r.URL.Path == "/healthz" || r.URL.Path == "/icon.png" || r.URL.Path == "/favicon.ico" {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -134,6 +157,12 @@ func (s *server) guard(next http.Handler) http.Handler {
 
 func (s *server) validKey(candidate string) bool {
 	return s.Key != "" && subtle.ConstantTimeCompare([]byte(candidate), []byte(s.Key)) == 1
+}
+
+func (s *server) icon(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "image/png")
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	_, _ = w.Write(logo)
 }
 
 func (s *server) index(w http.ResponseWriter, _ *http.Request) {

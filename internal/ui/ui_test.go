@@ -231,3 +231,12 @@ func TestStopSyncOnlyWhileSyncing(t *testing.T) {
 		t.Fatalf("stop: %d stops=%d", rec.Code, e.stops)
 	}
 }
+
+func TestLogoIsServedWithoutTheKey(t *testing.T) {
+	e := newEnv(t)
+	noCookie := func(r *http.Request) { r.Header.Del("Cookie") }
+	rec := e.do("GET", "/icon.png", "", noCookie)
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "image/png" || rec.Body.Len() < 500 {
+		t.Fatalf("the window's icon must load before the key is checked: %d %s", rec.Code, rec.Header().Get("Content-Type"))
+	}
+}

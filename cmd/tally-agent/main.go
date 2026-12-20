@@ -14,6 +14,7 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime"
@@ -27,6 +28,7 @@ import (
 	"github.com/mirzasaikatahmmed/tally-agent/internal/erp"
 	"github.com/mirzasaikatahmmed/tally-agent/internal/launcher"
 	"github.com/mirzasaikatahmmed/tally-agent/internal/status"
+	"github.com/mirzasaikatahmmed/tally-agent/internal/supervisor"
 	"github.com/mirzasaikatahmmed/tally-agent/internal/syncer"
 	"github.com/mirzasaikatahmmed/tally-agent/internal/tally"
 	"github.com/mirzasaikatahmmed/tally-agent/internal/ui"
@@ -39,8 +41,8 @@ var version = "dev"
 
 const (
 	updateEvery = 6 * time.Hour
-	// exitRestart is the exit code after an update or a restart from the window. Task Scheduler restarts the agent on a non-zero exit.
-	exitRestart = 3
+	// exitRestart is the worker's exit code after an update or a restart from the window; the supervisor starts it again at once.
+	exitRestart = supervisor.Restart
 	maxLogBytes = 5 << 20
 	keyFile     = "ui.key"
 )
@@ -50,7 +52,7 @@ var errUpdated = errors.New("restart after update")
 const usage = `Usage: tally-agent <command>
 
   gui                              open the Tally Agent window (settings, updates, status, log)
-  run                              run the agent in this window (the default; the installed agent runs in the background)
+  run                              run the agent in this window and keep it running, also after updates (the default; the installed agent runs this in the background)
   check [--from 2026-12-01] [--tally 127.0.0.1:9000]
                                    read one month of Tally and report; sends nothing
   update                           look for a newer version now and install it
@@ -90,7 +92,9 @@ func run(args []string) int {
 		return report(wintask.Uninstall(), "Removed.")
 	case "gui":
 		return guiCommand(exe)
-	case "run", "check", "update":
+	case "run":
+		return superviseCommand(exe)
+	case "worker", "check", "update":
 	default:
 		fmt.Fprintln(os.Stderr, usage)
 		return 2
@@ -116,6 +120,39 @@ func run(args []string) int {
 		return updateCommand(ctx, up)
 	}
 	return runCommand(ctx, config.NewStore(path, cfg, wintask.RestrictFile), dir, logf, book, up)
+}
+
+// superviseCommand runs the worker and starts it again whenever it exits to restart or update, so the agent comes back at once
+// instead of waiting for Windows Task Scheduler.
+func superviseCommand(exe string) int {
+	logf, closeLog := logger(filepath.Dir(exe), nil)
+	defer closeLog()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	start := func(ctx context.Context) (int, error) {
+		cmd := exec.CommandContext(ctx, exe, "worker")
+		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+		cmd.Cancel = func() error {
+			if err := cmd.Process.Signal(os.Interrupt); err != nil {
+				return cmd.Process.Kill()
+			}
+			return nil
+		}
+		cmd.WaitDelay = 15 * time.Second
+		if err := cmd.Start(); err != nil {
+			return 0, err
+		}
+		err := cmd.Wait()
+		var exited *exec.ExitError
+		switch {
+		case errors.As(err, &exited):
+			return exited.ExitCode(), nil
+		case err != nil:
+			return 0, err
+		}
+		return 0, nil
+	}
+	return supervisor.Run(ctx, start, supervisor.Options{CrashWait: 5 * time.Second, Log: logf})
 }
 
 func runCommand(ctx context.Context, store *config.Store, dir string, logf func(string, ...any), book *status.LogBook, up *updater.Updater) int {
@@ -157,16 +194,24 @@ func runCommand(ctx context.Context, store *config.Store, dir string, logf func(
 		},
 	}
 
+	listener, listenErr := ui.Listen(cfg.UIPort)
+	if listenErr != nil && ui.AgentAnswers(cfg.UIPort) {
+		fmt.Fprintln(os.Stderr, "Another Tally Agent is already running on this computer. Open it from the Tally Agent icon.")
+		return supervisor.AlreadyRunning
+	}
 	var windows sync.WaitGroup
-	if key, err := ensureKey(dir); err != nil {
-		logf("The Tally Agent window is not available: %v", err)
+	if key, err := ensureKey(dir); err != nil || listenErr != nil {
+		logf("The Tally Agent window is not available: %v", errors.Join(err, listenErr))
+		if listener != nil {
+			listener.Close()
+		}
 	} else {
 		windows.Add(1)
 		go func() {
 			defer windows.Done()
 			deps := ui.Deps{Store: store, Status: tracker, Log: book, Tally: tally.NewClient(cfg.Pause(), logf), Releases: up, Key: key, Port: cfg.UIPort, Restart: restart, StopSync: agent.Stop}
-			if err := ui.Serve(loopCtx, deps); err != nil {
-				logf("The Tally Agent window is not available: %v", err)
+			if err := ui.Serve(loopCtx, deps, listener); err != nil {
+				logf("The Tally Agent window stopped: %v", err)
 			}
 		}()
 	}

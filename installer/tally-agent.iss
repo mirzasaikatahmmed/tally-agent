@@ -24,6 +24,8 @@ Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
 UninstallDisplayName=Tally Agent
+UninstallDisplayIcon={app}\tally-agent.exe
+SetupIconFile=..\assets\icon.ico
 CloseApplications=no
 
 [Files]

@@ -98,3 +98,11 @@ func TestClientGivesUpAfterThreeTries(t *testing.T) {
 		t.Fatalf("want a not-XML error, got %v", err)
 	}
 }
+
+func TestVoucherFieldsStayWithinWhatTallyAnswers(t *testing.T) {
+	for _, risky := range []string{"AccountingAllocations", "IsOptional", "IsCancelled", "BilledQty", "GUID"} {
+		if strings.Contains(VoucherFields, risky) {
+			t.Errorf("%s made the real Tally drop the connection; keep it out of the voucher request", risky)
+		}
+	}
+}

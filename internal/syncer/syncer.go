@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/mirzasaikatahmmed/tally-agent/internal/config"
@@ -38,6 +39,26 @@ type Agent struct {
 
 	erpKey    string
 	erpClient ERP
+
+	stopMu  sync.Mutex
+	stopJob context.CancelFunc
+}
+
+// Stop ends the Sync in progress, if there is one: the request to Tally is dropped and the ERP is told the run was stopped.
+func (a *Agent) Stop() bool {
+	a.stopMu.Lock()
+	defer a.stopMu.Unlock()
+	if a.stopJob == nil {
+		return false
+	}
+	a.stopJob()
+	return true
+}
+
+func (a *Agent) setStop(cancel context.CancelFunc) {
+	a.stopMu.Lock()
+	a.stopJob = cancel
+	a.stopMu.Unlock()
 }
 
 func (a *Agent) erp(cfg config.Config) ERP {
@@ -91,9 +112,18 @@ func (a *Agent) Loop(ctx context.Context) error {
 }
 
 func (a *Agent) runAndReport(ctx context.Context, cfg config.Config, job *erp.Job) {
-	err := a.RunJob(ctx, cfg, job)
+	jobCtx, cancel := context.WithCancel(ctx)
+	a.setStop(cancel)
+	defer func() {
+		a.setStop(nil)
+		cancel()
+	}()
+	err := a.RunJob(jobCtx, cfg, job)
 	if err == nil {
 		return
+	}
+	if jobCtx.Err() != nil && ctx.Err() == nil {
+		err = errors.New("Stopped by the user in the Tally Agent window.")
 	}
 	a.Log("Sync failed: %v", err)
 	a.Status.SyncEnd(false, err.Error())
@@ -183,10 +213,12 @@ func Check(ctx context.Context, client *tally.Client, address, from string) ([]s
 		return nil, err
 	}
 	end := time.Date(start.Year(), start.Month()+1, 0, 0, 0, 0, 0, time.UTC).Format("2006-01-02")
+	began := time.Now()
 	xml, err := client.Do(ctx, address, tally.Collection("Vs", "Voucher", tally.VoucherFields, from, end), "vouchers")
 	if err != nil {
 		return nil, err
 	}
+	took := time.Since(began).Round(time.Second)
 	s := tally.Summarize(xml)
 	verdict := "Something is missing: send this output to the developer."
 	if s.Vouchers > 0 && s.WithLedgers == s.Vouchers && s.WithIDs == s.Vouchers {
@@ -195,6 +227,7 @@ func Check(ctx context.Context, client *tally.Client, address, from string) ([]s
 	return []string{
 		fmt.Sprintf("Masters: %d groups, %d ledgers", len(masters.Groups), len(masters.Ledgers)),
 		fmt.Sprintf("%s to %s: %d vouchers; %d with ledger entries, %d with stock lines, %d with Tally ids", from, end, s.Vouchers, s.WithLedgers, s.WithStock, s.WithIDs),
+		fmt.Sprintf("Tally took %s and sent %.1f MB for that month.", took, float64(len(xml))/(1<<20)),
 		verdict,
 	}, nil
 }

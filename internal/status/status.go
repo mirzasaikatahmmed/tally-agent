@@ -18,6 +18,7 @@ type SyncState struct {
 	Running   bool      `json:"running"`
 	ID        string    `json:"id,omitempty"`
 	Phase     string    `json:"phase,omitempty"`
+	PhaseAt   time.Time `json:"phaseAt,omitempty"`
 	Done      int       `json:"done"`
 	Total     int       `json:"total"`
 	Read      int       `json:"read"`
@@ -104,13 +105,15 @@ func (t *Tracker) ERPError(err error) {
 // SyncStart marks a Sync as started against the Tally at address.
 func (t *Tracker) SyncStart(id, address string) {
 	t.do(func(s *Snapshot) {
-		s.Sync = SyncState{Running: true, ID: id, Phase: "Reading groups and ledgers", StartedAt: t.now()}
+		s.Sync = SyncState{Running: true, ID: id, Phase: "Reading groups and ledgers", PhaseAt: t.now(), StartedAt: t.now()}
 		s.TallyAddress = address
 	})
 }
 
 // SyncPhase describes what the Sync is doing now.
-func (t *Tracker) SyncPhase(phase string) { t.do(func(s *Snapshot) { s.Sync.Phase = phase }) }
+func (t *Tracker) SyncPhase(phase string) {
+	t.do(func(s *Snapshot) { s.Sync.Phase, s.Sync.PhaseAt = phase, t.now() })
+}
 
 // SyncTotal sets how many months the Sync will read.
 func (t *Tracker) SyncTotal(total int) { t.do(func(s *Snapshot) { s.Sync.Total = total }) }

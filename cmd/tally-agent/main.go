@@ -128,21 +128,7 @@ func runCommand(ctx context.Context, store *config.Store, dir string, logf func(
 		stopLoop()
 	}
 
-	var windows sync.WaitGroup
 	cfg := store.Get()
-	if key, err := ensureKey(dir); err != nil {
-		logf("The Tally Agent window is not available: %v", err)
-	} else {
-		windows.Add(1)
-		go func() {
-			defer windows.Done()
-			deps := ui.Deps{Store: store, Status: tracker, Log: book, Tally: tally.NewClient(cfg.Pause(), logf), Releases: up, Key: key, Port: cfg.UIPort, Restart: restart}
-			if err := ui.Serve(loopCtx, deps); err != nil {
-				logf("The Tally Agent window is not available: %v", err)
-			}
-		}()
-	}
-
 	var lastCheck time.Time
 	agent := &syncer.Agent{
 		Config: store.Get,
@@ -169,6 +155,20 @@ func runCommand(ctx context.Context, store *config.Store, dir string, logf func(
 			}
 			return nil
 		},
+	}
+
+	var windows sync.WaitGroup
+	if key, err := ensureKey(dir); err != nil {
+		logf("The Tally Agent window is not available: %v", err)
+	} else {
+		windows.Add(1)
+		go func() {
+			defer windows.Done()
+			deps := ui.Deps{Store: store, Status: tracker, Log: book, Tally: tally.NewClient(cfg.Pause(), logf), Releases: up, Key: key, Port: cfg.UIPort, Restart: restart, StopSync: agent.Stop}
+			if err := ui.Serve(loopCtx, deps); err != nil {
+				logf("The Tally Agent window is not available: %v", err)
+			}
+		}()
 	}
 	logf("Tally agent %s started.", version)
 	err := agent.Loop(loopCtx)

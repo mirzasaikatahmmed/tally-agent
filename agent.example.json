@@ -1,0 +1,8 @@
+{
+  "erp_url": "https://api.your-erp.example.com",
+  "agent_token": "paste the agent secret from Settings > Branches",
+  "books_from": "2024-03-01",
+  "poll_seconds": 5,
+  "tally_pause_ms": 400,
+  "auto_update": true
+}

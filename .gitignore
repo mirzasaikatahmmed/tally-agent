@@ -1,0 +1,7 @@
+/dist/
+/agent.json
+/agent.log
+/agent.log.old
+*.exe
+*.exe.new
+*.exe.old
